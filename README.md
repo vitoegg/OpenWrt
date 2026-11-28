@@ -24,9 +24,9 @@ OpenWrt/
 │   └── cloud/                          # Cloud 编译配置与设备配置
 |
 ├── .github/workflows/
-│   ├── build-immortalwrt-firmware.yml  # 固件构建
-│   ├── refresh-bbr-patches.yml         # BBR 补丁更新
-│   └── update-rclone-config.yml        # Rclone 配置更新
+│   ├── build-firmware.yml              # 固件构建
+│   ├── update-upstream.yml             # 上游与补丁更新
+│   └── update-rclone.yml               # Rclone 令牌续期
 |
 └── README.md
 ```

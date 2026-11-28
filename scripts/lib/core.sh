@@ -273,6 +273,33 @@ build_configs() {
     printf '%s\n' "$REPO_ROOT/profiles/common/build.config" "$(profile_dir "$1")/build.config"
 }
 
+baseline_fingerprint() (
+    local profile="$1"
+    local file
+
+    require_profile "$profile"
+    load_profile "$profile"
+
+    {
+        printf 'profile=%s\ndevice=%s\nip=%s\n' "$profile" "$DEVICE_NAME" "$DEFAULT_IP"
+        while IFS= read -r file; do
+            printf '%s\n' "${file#"$REPO_ROOT/"}"
+            cat "$file"
+            printf '\n'
+        done < <(
+            {
+                printf '%s\n' \
+                    "$REPO_ROOT/profiles/upstream.conf" \
+                    "$REPO_ROOT/profiles/feeds.conf" \
+                    "$REPO_ROOT/scripts/customize/patches.sh" \
+                    "$REPO_ROOT/scripts/customize/defconfig.sh"
+                build_configs "$profile"
+                find "$REPO_ROOT/patches" -type f -name '*.patch'
+            } | LC_ALL=C sort -u
+        )
+    } | sha256sum | awk '{print $1}'
+)
+
 # Package names selected with =y in the profile's build configs
 config_packages() {
     local configs

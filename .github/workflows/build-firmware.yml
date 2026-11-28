@@ -1,5 +1,5 @@
-name: Build-ImmortalWrt-Firmware
-run-name: Build-${{ inputs.profile }}-Firmware
+name: Build Firmware
+run-name: Build ${{ inputs.profile }} Firmware
 
 on:
   workflow_dispatch:
@@ -17,12 +17,10 @@ on:
         description: 'Select build mode'
         required: false
         type: choice
-        default: 'ImageBuilder'
+        default: 'Image'
         options:
-          - 'ImageBuilder'
-          - 'CacheBuilder'
-          - 'RefreshBuilder'
-          - 'PureBuilder'
+          - 'Image'
+          - 'Source'
       wan_mode:
         description: 'Select WAN mode'
         required: false
@@ -31,15 +29,24 @@ on:
         options:
           - 'SingleWAN'
           - 'DualWAN'
+      force_rebuild:
+        description: 'Force Rebuild'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: write
   contents: read
   packages: write
 
+concurrency:
+  group: build-firmware-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: ${{ inputs.build_mode }} ${{ matrix.profile }}${{ matrix.profile == 'Router' && format(' {0}', inputs.wan_mode) || '' }}
+    name: ${{ inputs.build_mode }}${{ inputs.force_rebuild && ' (Force)' || '' }} ${{ matrix.profile }}${{ matrix.profile == 'Router' && format(' {0}', inputs.wan_mode) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -83,72 +90,51 @@ jobs:
       - name: Prepare Environment
         env:
           REQUESTED_BUILD_MODE: ${{ inputs.build_mode }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
           DEBIAN_FRONTEND: noninteractive
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" prepare-environment
 
-      - name: Setup Rclone
-        uses: AnimMouse/setup-rclone@main
-        with:
-          rclone_config: ${{ secrets.RCLONE_CONFIG }}
-
       - name: ◆ Clone Upstream Code
-        if: env.BUILD_MODE == 'CacheBuilder'
+        if: env.BUILD_MODE == 'Source'
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" clone-source-and-feeds
 
       - name: ◆ Apply Customizations
-        if: env.BUILD_MODE == 'CacheBuilder'
+        if: env.BUILD_MODE == 'Source'
         working-directory: ./wrt
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" apply-customizations
 
       - name: ◆ Restore Cache
-        if: env.BUILD_MODE == 'CacheBuilder'
+        if: env.BUILD_MODE == 'Source'
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" restore-cache
 
       - name: ◆ Download Sources
-        if: env.BUILD_MODE == 'CacheBuilder'
+        if: env.BUILD_MODE == 'Source'
         working-directory: ./wrt
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" download-sources
 
       - name: ◆ Compile Firmware
-        if: env.BUILD_MODE == 'CacheBuilder'
+        if: env.BUILD_MODE == 'Source'
         working-directory: ./wrt
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" compile-cachebuilder
 
-      - name: ◆ Publish ImageBuilder
-        if: env.BUILD_MODE == 'CacheBuilder' && env.BUILD_OK == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
-        run: bash "$GITHUB_WORKSPACE/scripts/build.sh" publish-imagebuilder
-
-      - name: ◆ Publish SDK
-        if: env.BUILD_MODE == 'CacheBuilder' && env.BUILD_OK == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
-        run: bash "$GITHUB_WORKSPACE/scripts/build.sh" publish-sdk
-
-      - name: ◆ Publish Cache
-        if: env.BUILD_MODE == 'CacheBuilder' && env.BUILD_OK == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
-        run: bash "$GITHUB_WORKSPACE/scripts/build.sh" publish-cache
-
       - name: ◇ Check Apps
-        if: env.BUILD_MODE == 'ImageBuilder'
+        if: env.BUILD_MODE == 'Image'
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" check-apps
 
       - name: ◇ Build Apps
-        if: env.BUILD_MODE == 'ImageBuilder' && env.STALE_APPS != ''
-        env:
-          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
+        if: env.BUILD_MODE == 'Image' && env.STALE_APPS != ''
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" build-apps
 
       - name: ◇ Assemble Firmware
-        if: env.BUILD_MODE == 'ImageBuilder'
+        if: env.BUILD_MODE == 'Image'
         working-directory: ./ib
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" assemble-imagebuilder
+
+      - name: Setup Rclone
+        if: env.BUILD_OK == 'true'
+        uses: AnimMouse/setup-rclone@main
+        with:
+          rclone_config: ${{ secrets.RCLONE_CONFIG }}
 
       - name: Deliver Firmware
         if: env.BUILD_OK == 'true'
@@ -158,6 +144,24 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FIRMWARE_DOWNLOAD_URL: ${{ secrets.FIRMWARE_DOWNLOAD_URL }}
         run: bash "$GITHUB_WORKSPACE/scripts/build.sh" deliver-firmware
+
+      - name: ◆ Publish Cache
+        if: env.BUILD_MODE == 'Source' && env.BUILD_OK == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
+        run: bash "$GITHUB_WORKSPACE/scripts/build.sh" publish-cache
+
+      - name: ◆ Publish ImageBuilder
+        if: env.BUILD_MODE == 'Source' && env.BUILD_OK == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
+        run: bash "$GITHUB_WORKSPACE/scripts/build.sh" publish-imagebuilder
+
+      - name: ◆ Publish SDK
+        if: env.BUILD_MODE == 'Source' && env.BUILD_OK == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
+        run: bash "$GITHUB_WORKSPACE/scripts/build.sh" publish-sdk
 
   cleanup:
     name: Clean Up
@@ -172,4 +176,4 @@ jobs:
           out_log: false
           delete_workflows: true
           workflows_keep_day: 0
-          workflows_keep_keyword: "Rclone/Patches"
+          workflows_keep_keyword: "Upstream/Rclone"
