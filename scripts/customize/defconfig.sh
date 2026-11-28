@@ -62,8 +62,29 @@ prune_reason() {
     [ -n "$deps" ] || printf 'recursive dependency'
 }
 
+# Use the runner's Go toolchain (>= 1.24.6 for Go 1.26) instead of building a 4-stage bootstrap
+configure_go_bootstrap() {
+    local go_ver='' go_root='' major minor patch
+
+    { IFS= read -r go_ver && IFS= read -r go_root; } < <(go env GOVERSION GOROOT 2>/dev/null) || true
+    if [[ "$go_ver" =~ ^go([0-9]+)\.([0-9]+)(\.([0-9]+))? ]] && [ -x "$go_root/bin/go" ]; then
+        major=${BASH_REMATCH[1]}
+        minor=${BASH_REMATCH[2]}
+        patch=${BASH_REMATCH[4]:-0}
+        if (( major > 1 || (major == 1 && (minor > 24 || (minor == 24 && patch >= 6))) )); then
+            printf '# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' \
+                "$go_root" >> .config
+            log_ok "External Go bootstrap: $go_ver ($go_root)"
+            return 0
+        fi
+    fi
+
+    log_warn "Host Go >= 1.24.6 unavailable (${go_ver:-none}), falling back to Go bootstrap build"
+}
+
 section "Defconfig"
 
+configure_go_bootstrap
 run_defconfig
 
 for ((round = 1; ; round++)); do

@@ -15,14 +15,7 @@ die_unavailable() {
 }
 
 manifest_packages() {
-    awk 'NF >= 3 && $2 == "-" {print $1}' "$1" | sort -u
-}
-
-missing_packages() {
-    local manifest="$1"
-    local profile="$2"
-
-    config_packages "$profile" | comm -23 - <(manifest_packages "$manifest")
+    awk 'NF >= 3 && $2 == "-" {print $1}' "$1" | LC_ALL=C sort -u
 }
 
 publish() {
@@ -33,10 +26,12 @@ publish() {
     local bundle_dir
     local ref
     local cutoff
+    local baseline_hash
 
     require_profile "$profile"
     require_dir "$source_dir" "OpenWrt source directory"
     require_command oras
+    require_command sha256sum
     require_command tar
 
     : "${WRT_HASH:?WRT_HASH is required}"
@@ -74,9 +69,10 @@ publish() {
         log_warn "No app baseline recorded, apps will never be refreshed"
     fi
 
-    ref=$(package_ref "$profile")
+    baseline_hash=$(baseline_fingerprint "$profile")
+    ref=$(artifact_ref "ib-$profile")
     cutoff=$(registry_cutoff)
-    registry_login "$ref"
+    registry_login
 
     if ! (
         cd "$bundle_dir"
@@ -87,6 +83,7 @@ publish() {
             --annotation "org.opencontainers.image.created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
             --annotation "org.opencontainers.image.description=OpenWrt ImageBuilder baseline for $profile" \
             --annotation "openwrt.profile=$profile" \
+            --annotation "openwrt.baseline-hash=$baseline_hash" \
             --annotation "openwrt.wrt-hash=$WRT_HASH" \
             --annotation "openwrt.wrt-commit=${WRT_COMMIT:-}" \
             --annotation "openwrt.wrt-branch=${WRT_BRANCH:-}" \
@@ -99,9 +96,9 @@ publish() {
         die "Failed to push $ref"
     fi
 
-    prune_stale_versions "$ref" "$cutoff"
+    prune_stale_versions "$cutoff"
 
-    log_ok "ImageBuilder published: $ref ($WRT_HASH)"
+    log_ok "ImageBuilder published: $ref (${WRT_HASH:0:12}, baseline ${baseline_hash:0:12})"
 }
 
 restore() {
@@ -110,13 +107,17 @@ restore() {
     local manifest
     local bundle_dir
     local wrt_hash
+    local baseline_hash
+    local expected_hash
+    local actual_short
+    local build_date
     local ref
     local file
-    local missing
 
     require_profile "$profile"
     require_command oras
     require_command jq
+    require_command sha256sum
     require_command tar
 
     case "$target_dir" in
@@ -130,8 +131,9 @@ restore() {
 
     make_workspace
 
-    ref=$(package_ref "$profile")
-    registry_login "$ref"
+    expected_hash=$(baseline_fingerprint "$profile")
+    ref=$(artifact_ref "ib-$profile")
+    registry_login
 
     if ! manifest=$(oras manifest fetch "$ref" 2>"$WORKSPACE/registry-error.log"); then
         cat "$WORKSPACE/registry-error.log" >&2
@@ -146,6 +148,7 @@ restore() {
 
     printf '%s' "$manifest" | jq '{
         profile: .annotations["openwrt.profile"],
+        baseline_hash: .annotations["openwrt.baseline-hash"],
         wrt_hash: .annotations["openwrt.wrt-hash"],
         wrt_commit: .annotations["openwrt.wrt-commit"],
         wrt_branch: .annotations["openwrt.wrt-branch"],
@@ -159,11 +162,17 @@ restore() {
         die_unavailable "invalid upstream hash for $ref"
     fi
 
+    baseline_hash=$(jq -r '.baseline_hash // empty' "$WORKSPACE/metadata.json")
+    if [ "$baseline_hash" != "$expected_hash" ]; then
+        actual_short="${baseline_hash:0:12}"
+        die_unavailable "baseline changed (${actual_short:-none} -> ${expected_hash:0:12})"
+    fi
+
     bundle_dir="$WORKSPACE/bundle"
     mkdir -p "$bundle_dir"
 
     if ! oras pull "$ref" --output "$bundle_dir" >/dev/null; then
-        die "Failed to pull $ref"
+        die_unavailable "failed to pull $ref"
     fi
 
     for file in imagebuilder.tar.zst firmware.manifest; do
@@ -172,14 +181,10 @@ restore() {
         fi
     done
 
-    missing=$(missing_packages "$bundle_dir/firmware.manifest" "$profile")
-    if [ -n "$missing" ]; then
-        die_unavailable "packages not in $ref: $(printf '%s' "$missing" | paste -sd' ' -)"
-    fi
-
     find "$target_dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     if ! tar --zstd -xf "$bundle_dir/imagebuilder.tar.zst" -C "$target_dir" --strip-components=1; then
-        die "Failed to extract ImageBuilder archive"
+        find "$target_dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+        die_unavailable "failed to extract ImageBuilder archive from $ref"
     fi
 
     if [ ! -f "$target_dir/Makefile" ] || [ ! -d "$target_dir/packages" ]; then
@@ -195,6 +200,9 @@ restore() {
     else
         printf '{}' > "$target_dir/.imagebuilder-apps.json"
     fi
+
+    build_date=$(jq -r '.build_date // empty' "$WORKSPACE/metadata.json")
+    log_ok "ImageBuilder restored: $ref (${wrt_hash:0:12}, ${build_date:-unknown})"
 }
 
 usage() {

@@ -1,4 +1,4 @@
-name: Update-Rclone-Config
+name: Update Rclone
 
 on:
   workflow_dispatch:
@@ -11,12 +11,12 @@ permissions:
 
 # A cancelled run could refresh the token without saving it back to the secret
 concurrency:
-  group: rclone-config-${{ github.repository }}
+  group: update-rclone-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  update-rclone-config:
-    name: Update Rclone Config
+  update:
+    name: Update Rclone
     runs-on: ubuntu-24.04
     steps:
       - name: Setup Rclone
@@ -28,7 +28,7 @@ jobs:
       - name: Check Drive Capacity
         run: "rclone about remote:"
 
-      - name: Update Rclone Config
+      - name: Update Rclone
         if: always() && steps.setup-rclone.outcome == 'success'
         continue-on-error: true
         uses: AnimMouse/setup-rclone/update-config@main
@@ -39,7 +39,7 @@ jobs:
   cleanup:
     name: Clean Up
     runs-on: ubuntu-24.04
-    needs: update-rclone-config
+    needs: update
     if: always()
     steps:
       - name: Clean Up
@@ -49,4 +49,4 @@ jobs:
           out_log: false
           delete_workflows: true
           workflows_keep_day: 0
-          workflows_keep_keyword: "Build/Patches"
+          workflows_keep_keyword: "Firmware/Upstream"

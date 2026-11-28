@@ -23,10 +23,15 @@ download_file() {
 }
 
 download_private_repo() {
+    local auth="$REPO_USERNAME:$REPO_TOKEN"
+
     section "Private Files"
 
-    curl -s -S -f -L --retry 3 -u "$REPO_USERNAME:$REPO_TOKEN" "$REPO_URL" \
-        -o "$TEMP_DIR/repo.zip" 2>/dev/null ||
+    auth=${auth//\\/\\\\}
+    auth=${auth//\"/\\\"}
+    printf 'user = "%s"\n' "$auth" |
+        curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 60 \
+            -K - "$REPO_URL" -o "$TEMP_DIR/repo.zip" ||
         die "Failed to download pre-configuration files"
     unzip -q "$TEMP_DIR/repo.zip" -d "$TEMP_DIR/repo"
 }
@@ -76,6 +81,7 @@ download_files() {
     local url
     local dest_path
 
+    [ "${#FILE_DOWNLOADS[@]}" -gt 0 ] || return 0
     section "Downloads"
 
     for entry in "${FILE_DOWNLOADS[@]}"; do

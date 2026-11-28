@@ -10,11 +10,45 @@ load_profile "${1:?Usage: patches.sh <Router|Cloud>}"
 
 PATCH_ROOT="$REPO_ROOT/patches"
 
+validate_patch_file() {
+    local patch_file="$1"
+
+    awk '
+        function fail(m) { printf "%s:%d: %s\n", FILENAME, NR, m > "/dev/stderr"; exit 1 }
+        BEGIN { h = d = o = n = s = 0 }
+        !h && (/^diff --git / || /^--- /) { d = 1; next }
+        !h && d && /^\+\+\+ / { next }
+        /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
+            if (h && (o || n)) fail("hunk line count mismatch")
+            t = $0; sub(/^@@ -/, "", t); split(t, p, " ")
+            split(p[1], a, ","); split(substr(p[2], 2), b, ",")
+            o = (length(a) > 1) ? a[2] + 0 : 1
+            n = (length(b) > 1) ? b[2] + 0 : 1
+            h = d = s = 1; next
+        }
+        h {
+            c = substr($0, 1, 1)
+            if (c == "+") n--
+            else if (c == "-") o--
+            else if (c == " " || $0 == "") { o--; n-- }
+            else if ($0 ~ /^\\ No newline/) next
+            else fail("unexpected line inside hunk")
+            if (o < 0 || n < 0) fail("hunk overflow")
+            if (!o && !n) h = 0
+            next
+        }
+        /^-- $/ { exit 0 }
+        d && (/^[+-]/ || /^ /) { fail("stray diff line outside hunk") }
+        END { if (h && (o || n)) fail("truncated hunk"); if (!s) fail("no hunks") }
+    ' "$patch_file" || die "Invalid patch file: ${patch_file##*/}"
+}
+
 apply_source_patch() {
     local patch_file="$1"
     local label="$2"
 
     require_file "$patch_file" "Patch file"
+    validate_patch_file "$patch_file"
 
     if git apply --check "$patch_file" >/dev/null 2>&1; then
         git apply "$patch_file"
@@ -140,6 +174,42 @@ patch_x86_images() {
     assert_file_not_contains "$image_makefile" 'IMAGES-y := rootfs.img.gz' "x86 rootfs image skip"
     assert_file_contains "$image_makefile" 'IMAGES-$$(CONFIG_GRUB_EFI_IMAGES) += combined-efi.img.gz' "x86 EFI image"
     log_ok "Standalone rootfs image skipped, EFI image kept"
+}
+
+patch_router_ppp() {
+    local ppp_proto="package/network/services/ppp/files/ppp.sh"
+
+    section "PPP"
+
+    sed -i 's/\[ "\$(uci get syncdial\.config\.enabled)" -eq "1" \]/[ "$(uci -q get syncdial.config.enabled)" = "1" ]/' "$ppp_proto"
+
+    assert_file_contains "$ppp_proto" '[ "$(uci -q get syncdial.config.enabled)" = "1" ]' "PPPoE syncdial check"
+    assert_file_not_contains "$ppp_proto" '[ "$(uci get syncdial.config.enabled)" -eq "1" ]' "PPPoE syncdial check"
+    log_ok "PPPoE syncdial check quieted"
+}
+
+# OpenWrt 25.12 lacks KERNEL_DEBUG_INFO_NONE, so unsetting KERNEL_DEBUG_INFO alone drops REDUCED and enables full DWARF
+patch_x86_kernel_debug() {
+    local patchver generic_cfg x86_cfg
+
+    section "Kernel Debug Info"
+
+    patchver=$(kernel_patchver)
+    generic_cfg="target/linux/generic/config-$patchver"
+    x86_cfg="target/linux/x86/config-$patchver"
+    require_file "$generic_cfg" "generic kernel config"
+    require_file "$x86_cfg" "x86 kernel config"
+
+    sed -i \
+        -e 's/^CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y$/# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set/' \
+        -e 's/^# CONFIG_DEBUG_INFO_NONE is not set$/CONFIG_DEBUG_INFO_NONE=y/' \
+        "$generic_cfg"
+    sed -i 's/^CONFIG_DEBUG_INFO=y$/# CONFIG_DEBUG_INFO is not set/' "$x86_cfg"
+
+    assert_file_contains "$generic_cfg" 'CONFIG_DEBUG_INFO_NONE=y' "kernel debug info disabled"
+    assert_file_not_contains "$generic_cfg" 'CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y' "kernel DWARF disabled"
+    assert_file_not_contains "$x86_cfg" 'CONFIG_DEBUG_INFO=y' "x86 kernel debug info disabled"
+    log_ok "Kernel debug info disabled ($patchver)"
 }
 
 patch_router_ppp() {
@@ -289,6 +359,11 @@ patch_bbrv3() {
     [ "$patch_count" -eq "$expected_patch_count" ] ||
         die "Expected $expected_patch_count BBRv3 patches, found $patch_count"
 
+    local bbr_patch
+    for bbr_patch in "$patch_dir"/010-bbr3-*.patch; do
+        validate_patch_file "$bbr_patch"
+    done
+
     mkdir -p "$target_patch_dir"
     rm -f "$target_patch_dir"/010-bbr3-*.patch
     cp "$patch_dir"/010-bbr3-*.patch "$target_patch_dir"/
@@ -301,6 +376,7 @@ patch_build_version
 patch_imagebuilder
 patch_x86_cpu_performance
 patch_x86_images
+patch_x86_kernel_debug
 patch_luci_common
 
 if [ "$BUILD_PROFILE" = "Router" ]; then
