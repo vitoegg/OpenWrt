@@ -141,6 +141,7 @@ parse_profile_config() {
     OPTIONAL_CRON_ENTRIES=()
     UCI_DEFAULTS=()
     DUAL_WAN_UCI_DEFAULTS=()
+    DUAL_WAN_V6_UCI_DEFAULTS=()
 
     DEVICE_NAME=""
     DEFAULT_IP=""
@@ -163,6 +164,10 @@ parse_profile_config() {
                 ;;
             uci.dual_wan)
                 DUAL_WAN_UCI_DEFAULTS+=("$raw_line")
+                continue
+                ;;
+            uci.dual_wan_v6)
+                DUAL_WAN_V6_UCI_DEFAULTS+=("$raw_line")
                 continue
                 ;;
         esac
@@ -212,6 +217,7 @@ expand_config_vars() {
     local value
     local pattern='\$\{[A-Z_][A-Z_0-9]*\}|\$[A-Z_][A-Z_0-9]*'
     local names=(
+        WAN_V6_IFACE WAN2_IPV6
         VLAN_ID_2 PPPOE_MAC_2 PPPOE_USERNAME_2 PPPOE_PASSWORD_2 PPPOE_WAN_MAC_2
         ROOT_PASSWORD_HASH
         VLAN_ID PPPOE_MAC PPPOE_USERNAME PPPOE_PASSWORD PPPOE_WAN_MAC
@@ -272,6 +278,33 @@ load_profile() {
 build_configs() {
     printf '%s\n' "$REPO_ROOT/profiles/common/build.config" "$(profile_dir "$1")/build.config"
 }
+
+baseline_fingerprint() (
+    local profile="$1"
+    local file
+
+    require_profile "$profile"
+    load_profile "$profile"
+
+    {
+        printf 'profile=%s\ndevice=%s\nip=%s\n' "$profile" "$DEVICE_NAME" "$DEFAULT_IP"
+        while IFS= read -r file; do
+            printf '%s\n' "${file#"$REPO_ROOT/"}"
+            cat "$file"
+            printf '\n'
+        done < <(
+            {
+                printf '%s\n' \
+                    "$REPO_ROOT/profiles/upstream.conf" \
+                    "$REPO_ROOT/profiles/feeds.conf" \
+                    "$REPO_ROOT/scripts/customize/patches.sh" \
+                    "$REPO_ROOT/scripts/customize/defconfig.sh"
+                build_configs "$profile"
+                find "$REPO_ROOT/patches" -type f -name '*.patch'
+            } | LC_ALL=C sort -u
+        )
+    } | sha256sum | awk '{print $1}'
+)
 
 # Package names selected with =y in the profile's build configs
 config_packages() {

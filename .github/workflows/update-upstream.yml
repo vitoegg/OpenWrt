@@ -1,4 +1,4 @@
-name: Refresh-BBR-Patches
+name: Update Upstream
 
 on:
   workflow_dispatch:
@@ -13,12 +13,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: "refresh-bbr-patches-${{ github.ref_name }}"
+  group: update-upstream-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
-  refresh:
-    name: Refresh BBR Patches
+  update:
+    name: Update Upstream
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     defaults:
@@ -117,13 +117,6 @@ jobs:
           fi
           log_ok "OpenWrt version: $wrt_version"
 
-          guc_firmware_tag=$(sed -n 's/^PKG_VERSION:=//p' package/firmware/linux-firmware/Makefile | head -1 | tr -d '[:space:]')
-          guc_url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/i915/tgl_guc_70.bin?h=$guc_firmware_tag"
-          if ! [[ "$guc_firmware_tag" =~ ^[0-9]{8}$ ]] || ! curl -fsSI --retry 3 -o /dev/null "$guc_url"; then
-            die "i915/tgl_guc_70.bin not found at linux-firmware tag ${guc_firmware_tag:-unknown}"
-          fi
-          log_ok "GuC firmware tag: $guc_firmware_tag"
-
           feeds_conf="$GITHUB_WORKSPACE/profiles/feeds.conf"
           group "Resolve feeds"
           while read -r _ feed_name feed_src; do
@@ -206,14 +199,6 @@ jobs:
           done
           log_ok "BBRv3 kernel source verified: $bbr_source"
 
-          uc_fw_source=$(find build_dir -path "*/linux-$kernel_version/drivers/gpu/drm/i915/gt/uc/intel_uc_fw.c" -type f -print -quit)
-          if [ -z "$uc_fw_source" ] ||
-            ! grep -qF 'if (IS_ALDERLAKE_P_N(i915))' "$uc_fw_source" ||
-            ! grep -qE 'fw_def\(ALDERLAKE_S, +0, guc_maj\(tgl, +70,' "$uc_fw_source"; then
-            die "Kernel no longer loads i915/tgl_guc_70.bin on ADL-N, update scripts/customize/files.sh"
-          fi
-          log_ok "ADL-N GuC firmware verified: tgl_guc_70.bin"
-
           group_run "make target/linux/clean" make target/linux/clean V=s
           group_run "make target/linux/refresh" make target/linux/refresh V=s
 
@@ -238,7 +223,6 @@ jobs:
             s/^WRT_COMMIT=\"[^\"]*\"/WRT_COMMIT=\"$resolved_commit\"/m;
             s/^WRT_VERSION=\"[^\"]*\"/WRT_VERSION=\"$wrt_version\"/m;
             s/^WRT_DATE=\"[^\"]*\"/WRT_DATE=\"$WRT_DATE\"/m;
-            s/^GUC_FIRMWARE_TAG=\"[^\"]*\"/GUC_FIRMWARE_TAG=\"$guc_firmware_tag\"/m;
           " profiles/upstream.conf
 
           echo "COMMIT_MESSAGE=$commit_message" >> "$GITHUB_ENV"
@@ -275,4 +259,4 @@ jobs:
           out_log: false
           delete_workflows: true
           workflows_keep_day: 0
-          workflows_keep_keyword: "Build/Rclone"
+          workflows_keep_keyword: "Firmware/Rclone"
