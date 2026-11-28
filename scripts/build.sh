@@ -8,7 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/core.sh"
 
 STEPS=(
     prepare-environment clone-source-and-feeds apply-customizations restore-cache
-    download-sources compile-cachebuilder publish-imagebuilder publish-sdk publish-cache
+    download-sources compile-cachebuilder publish-imagebuilder publish-cache publish-sdk
     check-apps build-apps assemble-imagebuilder deliver-firmware
 )
 
@@ -35,7 +35,7 @@ prepare_environment() {
     log "Resources: $(nproc) vCPU, $(free -h | awk '/^Mem:/ {print $2; exit}') RAM"
 
     case "${REQUESTED_BUILD_MODE:-}" in
-        ImageBuilder|CacheBuilder|RefreshBuilder|PureBuilder)
+        Image|Source)
             ;;
         *)
             die "Unsupported build mode: ${REQUESTED_BUILD_MODE:-empty}"
@@ -53,7 +53,7 @@ prepare_environment() {
     rm -rf "$WRT_DIR" "$IB_DIR"
     mkdir -p "$WRT_DIR" "$IB_DIR"
 
-    for name in curl jq make tar unzip wget zstd; do
+    for name in curl jq make sha256sum tar unzip wget zstd; do
         require_command "$name"
     done
 
@@ -62,15 +62,14 @@ prepare_environment() {
         sudo tar -xz -C /usr/bin oras
 
     case "$REQUESTED_BUILD_MODE" in
-        CacheBuilder)
-            build_mode="CacheBuilder"
+        Source)
+            build_mode="Source"
+            if is_enabled "${FORCE_REBUILD:-}"; then
+                clean_build=true
+            fi
             ;;
-        PureBuilder)
-            build_mode="CacheBuilder"
-            clean_build=true
-            ;;
-        ImageBuilder|RefreshBuilder)
-            if [ "$REQUESTED_BUILD_MODE" = "RefreshBuilder" ]; then
+        Image)
+            if is_enabled "${FORCE_REBUILD:-}"; then
                 force_apps=true
             fi
 
@@ -81,11 +80,11 @@ prepare_environment() {
 
             case "$restore_status" in
                 0)
-                    build_mode="ImageBuilder"
+                    build_mode="Image"
                     ;;
                 2)
-                    build_mode="CacheBuilder"
-                    log "Falling back to CacheBuilder"
+                    build_mode="Source"
+                    log "Falling back to Source build"
                     ;;
                 *)
                     die "ImageBuilder restore failed with status $restore_status"
@@ -98,7 +97,7 @@ prepare_environment() {
     set_env FORCE_APPS "$force_apps"
     set_env CLEAN_BUILD "$clean_build"
 
-    if [ "$build_mode" = "ImageBuilder" ]; then
+    if [ "$build_mode" = "Image" ]; then
         set_env BUILD_DIR ib
         set_env WRT_HASH "$(jq -r '.wrt_hash' "$IB_DIR/.imagebuilder-metadata.json")"
     else
@@ -120,7 +119,7 @@ prepare_environment() {
         sudo -E apt-get "${apt_options[@]}" -yqq update >/dev/null
         sudo -E env NEEDRESTART_SUSPEND=1 \
             apt-get "${apt_options[@]}" -yqq install --no-install-recommends --no-upgrade \
-            build-essential ccache gawk gettext libncurses-dev libssl-dev python3 rsync swig unzip \
+            build-essential gawk gettext libncurses-dev libssl-dev python3 rsync swig unzip \
             zlib1g-dev libelf-dev libdw-dev libbz2-dev liblzma-dev libzstd-dev >/dev/null
     fi
 
@@ -201,26 +200,25 @@ download_sources() {
     endgroup
 
     bad_files=$(suspicious_downloads)
-    if [ -z "$bad_files" ]; then
-        log_ok "All source archives downloaded"
-        return 0
-    fi
-
-    log_warn "Download left files smaller than 1 KB, retrying them"
-    xargs -d '\n' ls -l <<< "$bad_files"
-    xargs -d '\n' rm -f <<< "$bad_files"
-
-    group "make download (retry)"
-    make download -j"$jobs"
-    endgroup
-
-    bad_files=$(suspicious_downloads)
     if [ -n "$bad_files" ]; then
+        log_warn "Download left files smaller than 1 KB, retrying them"
         xargs -d '\n' ls -l <<< "$bad_files"
-        die "Source archives are still smaller than 1 KB after the retry"
+        xargs -d '\n' rm -f <<< "$bad_files"
+
+        group "make download (retry)"
+        make download -j"$jobs"
+        endgroup
+
+        bad_files=$(suspicious_downloads)
+        if [ -n "$bad_files" ]; then
+            xargs -d '\n' ls -l <<< "$bad_files"
+            die "Source archives are still smaller than 1 KB after the retry"
+        fi
     fi
 
-    log_ok "All source archives downloaded after the retry"
+    # Pin dl/ mtimes before ARTIFACT_EPOCH (2023-11-14) so make does not rebuild cached hostpkg layers
+    TZ=UTC find dl -maxdepth 1 -type f -exec touch -t '202001010000.00' {} +
+    log_ok "All source archives downloaded"
 }
 
 compile_cachebuilder() {
@@ -242,38 +240,66 @@ compile_cachebuilder() {
 }
 
 assemble_imagebuilder() {
-    local configs
-    local package_removes
+    local defaults
+    local baseline
     local packages
     local rootfs_partsize
     local image_manifest
+    local actual_packages
 
     rm -rf files bin
 
     bash "$CUSTOMIZE_DIR/files.sh" "$BUILD_PROFILE"
     bash "$CUSTOMIZE_DIR/settings.sh" "$BUILD_PROFILE"
 
-    mapfile -t configs < <(build_configs "$BUILD_PROFILE")
-    package_removes=$(sed -n 's/^# CONFIG_PACKAGE_\([^[:space:]]\{1,\}\) is not set$/-\1/p' \
-        "${configs[@]}" | sort -u | tr '\n' ' ')
-    packages="${package_removes}$(tr '\n' ' ' < .imagebuilder-packages)"
+    defaults=$(make info | awk '
+        /^Default Packages:/ { sub(/^[^:]+:[[:space:]]*/, ""); toks = toks " " $0; next }
+        /^generic:$/ { in_profile = 1; next }
+        in_profile && /^[^[:space:]]/ { in_profile = 0 }
+        in_profile && /^[[:space:]]+Packages:/ { sub(/^[^:]+:[[:space:]]*/, ""); toks = toks " " $0 }
+        END {
+            n = split(toks, a, /[[:space:]]+/)
+            if (!n) exit 1
+            for (i = 1; i <= n; i++) if (a[i] ~ /^-/) neg[substr(a[i], 2)] = 1
+            for (i = 1; i <= n; i++) if (a[i] != "" && a[i] !~ /^-/ && !neg[a[i]]) print a[i]
+            print "kernel"
+        }
+    ' | LC_ALL=C sort -u) || die "Failed to read ImageBuilder default packages"
+
+    baseline=$(LC_ALL=C sort -u .imagebuilder-packages)
+    packages=$(
+        {
+            comm -23 <(printf '%s\n' "$defaults") <(printf '%s\n' "$baseline") | sed 's/^/-/'
+            comm -13 <(printf '%s\n' "$defaults") <(printf '%s\n' "$baseline")
+        } | tr '\n' ' '
+    )
     rootfs_partsize=$(sed -n 's/^CONFIG_TARGET_ROOTFS_PARTSIZE=//p' .config | head -1)
 
     section "Assemble Firmware"
-    make image \
+    group "make image"
+    if ! make image \
         PROFILE=generic \
         PACKAGES="$packages" \
         FILES=files \
-        ROOTFS_PARTSIZE="${rootfs_partsize:-512}"
+        ROOTFS_PARTSIZE="${rootfs_partsize:-512}"; then
+        endgroup
+        die "ImageBuilder failed"
+    fi
+    endgroup
 
     image_manifest=$(find ./bin -type f -name '*.manifest' -print -quit)
     [ -n "$image_manifest" ] || die "ImageBuilder manifest not found"
 
-    if ! diff -u .imagebuilder-packages \
-        <(awk 'NF >= 3 && $2 == "-" {print $1}' "$image_manifest" | sort -u); then
-        die "Firmware packages differ from the ImageBuilder baseline"
+    actual_packages=$(awk 'NF >= 3 && $2 == "-" {print $1}' "$image_manifest" | LC_ALL=C sort -u)
+    if ! diff -u <(printf '%s\n' "$baseline") <(printf '%s\n' "$actual_packages"); then
+        if [ -n "${STALE_APPS:-}" ]; then
+            log_warn "Firmware packages changed after rebuilding apps: $STALE_APPS"
+        else
+            die "Firmware packages differ from the ImageBuilder baseline"
+        fi
     fi
 
+    log_ok "$(wc -l <<< "$actual_packages" | tr -d '[:space:]') packages verified"
     set_env BUILD_OK true
     milestone "ImageBuilder firmware ready"
 }
@@ -303,7 +329,7 @@ build_apps() {
 }
 
 deliver_firmware() {
-    local build_minutes
+    local elapsed
     local build_duration
     local kernel_version
     local luci_branch
@@ -311,10 +337,13 @@ deliver_firmware() {
     local firmware_path
     local firmware_name
 
-    build_minutes=$(( ($(date +%s) - BUILD_START_TIME) / 60 ))
-    build_duration="$((build_minutes % 60))min"
-    if [ "$build_minutes" -ge 60 ]; then
-        build_duration="$((build_minutes / 60))h$build_duration"
+    elapsed=$(( $(date +%s) - BUILD_START_TIME ))
+    if [ "$elapsed" -lt 60 ]; then
+        build_duration="${elapsed}s"
+    elif [ "$elapsed" -lt 3600 ]; then
+        build_duration="$((elapsed / 60))min"
+    else
+        build_duration="$((elapsed / 3600))h$(((elapsed % 3600) / 60))min"
     fi
 
     kernel_version=$(find ./bin/targets -type f -name '*.manifest' \
@@ -340,6 +369,7 @@ deliver_firmware() {
     rclone copy ./upload/ remote:/OpenWrt/ \
         --transfers=1 \
         --stats-one-line \
+        --stats-log-level NOTICE \
         --stats=20s
     endgroup
     log_ok "Firmware uploaded to remote:/OpenWrt/"

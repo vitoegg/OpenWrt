@@ -5,7 +5,7 @@
 - ImmortalWrt commit / branch：见 `profiles/upstream.conf`
 - Kernel patch version: `6.12`
 
-Patch 由 `.github/workflows/refresh-bbr-patches.yml` 随上游 commit 自动 refresh 并回写，下文的手动流程仅用于首次导入或排查 reject。
+Patch 由 `.github/workflows/update-upstream.yml` 随上游 commit 自动 refresh 并回写，下文的手动流程仅用于首次导入或排查 reject。
 
 来源版本：
 

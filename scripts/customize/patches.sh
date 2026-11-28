@@ -142,6 +142,30 @@ patch_x86_images() {
     log_ok "Standalone rootfs image skipped, EFI image kept"
 }
 
+# OpenWrt 25.12 lacks KERNEL_DEBUG_INFO_NONE, so unsetting KERNEL_DEBUG_INFO alone drops REDUCED and enables full DWARF
+patch_x86_kernel_debug() {
+    local patchver generic_cfg x86_cfg
+
+    section "Kernel Debug Info"
+
+    patchver=$(kernel_patchver)
+    generic_cfg="target/linux/generic/config-$patchver"
+    x86_cfg="target/linux/x86/config-$patchver"
+    require_file "$generic_cfg" "generic kernel config"
+    require_file "$x86_cfg" "x86 kernel config"
+
+    sed -i \
+        -e 's/^CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y$/# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set/' \
+        -e 's/^# CONFIG_DEBUG_INFO_NONE is not set$/CONFIG_DEBUG_INFO_NONE=y/' \
+        "$generic_cfg"
+    sed -i 's/^CONFIG_DEBUG_INFO=y$/# CONFIG_DEBUG_INFO is not set/' "$x86_cfg"
+
+    assert_file_contains "$generic_cfg" 'CONFIG_DEBUG_INFO_NONE=y' "kernel debug info disabled"
+    assert_file_not_contains "$generic_cfg" 'CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y' "kernel DWARF disabled"
+    assert_file_not_contains "$x86_cfg" 'CONFIG_DEBUG_INFO=y' "x86 kernel debug info disabled"
+    log_ok "Kernel debug info disabled ($patchver)"
+}
+
 patch_router_ppp() {
     local ppp_proto="package/network/services/ppp/files/ppp.sh"
 
@@ -301,6 +325,7 @@ patch_build_version
 patch_imagebuilder
 patch_x86_cpu_performance
 patch_x86_images
+patch_x86_kernel_debug
 patch_luci_common
 
 if [ "$BUILD_PROFILE" = "Router" ]; then
