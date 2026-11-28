@@ -1,6 +1,6 @@
 --- a/feeds/packages/utils/dockerd/Makefile
 +++ b/feeds/packages/utils/dockerd/Makefile
-@@ -40,13 +40,7 @@ define Package/dockerd
+@@ -40,13 +40,6 @@ define Package/dockerd
    DEPENDS:=$(ARCH_DEPENDS) \
      +ca-certificates \
      +containerd \
@@ -11,10 +11,10 @@
      +KERNEL_SECCOMP:libseccomp \
 -    +kmod-ipt-nat \
 -    +kmod-ipt-physdev \
-     +kmod-nf-ipvs \
+-    +kmod-nf-ipvs \
      +kmod-veth \
      +tini \
-@@ -136,10 +130,6 @@ define Package/dockerd/install
+@@ -136,10 +129,6 @@ define Package/dockerd/install
  	$(INSTALL_DIR) $(1)/etc/config
  	$(INSTALL_CONF) ./files/etc/config/dockerd $(1)/etc/config/dockerd
  

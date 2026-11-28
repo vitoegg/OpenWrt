@@ -34,19 +34,56 @@ write_lines() {
     done
 }
 
-write_settings() {
-    if [ "${#UCI_DEFAULTS[@]}" -gt 0 ]; then
-        write_lines "${UCI_DEFAULTS[@]}"
-    fi
+resolve_wan_mode() {
+    case "${WAN_MODE:-SingleWAN}" in
+        SingleWAN|DualWAN)
+            WAN_V6_IFACE="wan6"
+            WAN2_IPV6="0"
+            ;;
+        DualWANv6)
+            WAN_V6_IFACE="wanv6"
+            WAN2_IPV6="1"
+            ;;
+        *)
+            die "Unsupported WAN mode: $WAN_MODE"
+            ;;
+    esac
+}
 
-    if is_enabled "${ENABLE_DUAL_WAN:-}" && [ "${#DUAL_WAN_UCI_DEFAULTS[@]}" -gt 0 ]; then
-        log_ok "Dual WAN settings appended"
-        if [ "${#UCI_DEFAULTS[@]}" -gt 0 ]; then
-            local last_index
-            last_index=$((${#UCI_DEFAULTS[@]} - 1))
-            [ -z "${UCI_DEFAULTS[$last_index]}" ] || printf '\n' >> "$SETTINGS_FILE"
-        fi
-        write_lines "${DUAL_WAN_UCI_DEFAULTS[@]}"
+append_uci_block() {
+    local count="$#"
+    local lines=("$@")
+
+    while [ "$count" -gt 0 ] && [ -z "${lines[$((count - 1))]}" ]; do
+        count=$((count - 1))
+    done
+    [ "$count" -gt 0 ] || return 0
+
+    if [ "$WRITTEN_BLOCKS" -gt 0 ]; then
+        printf '\n' >> "$SETTINGS_FILE"
+    fi
+    write_lines "${lines[@]:0:$count}"
+    WRITTEN_BLOCKS=$((WRITTEN_BLOCKS + 1))
+}
+
+write_settings() {
+    resolve_wan_mode
+    WRITTEN_BLOCKS=0
+
+    append_uci_block "${UCI_DEFAULTS[@]}"
+
+    case "${WAN_MODE:-SingleWAN}" in
+        DualWAN|DualWANv6)
+            if [ "${#DUAL_WAN_UCI_DEFAULTS[@]}" -gt 0 ]; then
+                log_ok "Dual WAN settings appended"
+                append_uci_block "${DUAL_WAN_UCI_DEFAULTS[@]}"
+            fi
+            ;;
+    esac
+
+    if [ "${WAN_MODE:-SingleWAN}" = "DualWANv6" ] && [ "${#DUAL_WAN_V6_UCI_DEFAULTS[@]}" -gt 0 ]; then
+        log_ok "Dual WAN IPv6 settings appended"
+        append_uci_block "${DUAL_WAN_V6_UCI_DEFAULTS[@]}"
     fi
 }
 
