@@ -7,7 +7,6 @@ set -eo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/core.sh"
 
 load_profile "${1:?Usage: files.sh <Router|Cloud>}"
-FILE_DOWNLOADS+=("https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/i915/tgl_guc_70.bin?h=$GUC_FIRMWARE_TAG|files/lib/firmware/i915/tgl_guc_70.bin")
 
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT

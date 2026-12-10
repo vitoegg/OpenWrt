@@ -25,10 +25,11 @@ on:
         description: 'Select WAN mode'
         required: false
         type: choice
-        default: 'DualWAN'
+        default: 'DualWANv6'
         options:
           - 'SingleWAN'
           - 'DualWAN'
+          - 'DualWANv6'
       force_rebuild:
         description: 'Force Rebuild'
         required: false
@@ -55,7 +56,7 @@ jobs:
         profile: ${{ fromJSON(inputs.profile == 'All' && '["Router","Cloud"]' || format('["{0}"]', inputs.profile)) }}
     env:
       BUILD_PROFILE: ${{ matrix.profile }}
-      ENABLE_DUAL_WAN: ${{ matrix.profile == 'Router' && inputs.wan_mode == 'DualWAN' }}
+      WAN_MODE: ${{ matrix.profile == 'Router' && inputs.wan_mode || '' }}
       ROOT_PASSWORD_HASH: ${{ secrets.ROOT_PASSWORD_HASH }}
       PPPOE_USERNAME: ${{ secrets.PPPOE_USERNAME }}
       PPPOE_PASSWORD: ${{ secrets.PPPOE_PASSWORD }}

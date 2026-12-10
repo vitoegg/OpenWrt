@@ -141,6 +141,7 @@ parse_profile_config() {
     OPTIONAL_CRON_ENTRIES=()
     UCI_DEFAULTS=()
     DUAL_WAN_UCI_DEFAULTS=()
+    DUAL_WAN_V6_UCI_DEFAULTS=()
 
     DEVICE_NAME=""
     DEFAULT_IP=""
@@ -163,6 +164,10 @@ parse_profile_config() {
                 ;;
             uci.dual_wan)
                 DUAL_WAN_UCI_DEFAULTS+=("$raw_line")
+                continue
+                ;;
+            uci.dual_wan_v6)
+                DUAL_WAN_V6_UCI_DEFAULTS+=("$raw_line")
                 continue
                 ;;
         esac
@@ -212,6 +217,7 @@ expand_config_vars() {
     local value
     local pattern='\$\{[A-Z_][A-Z_0-9]*\}|\$[A-Z_][A-Z_0-9]*'
     local names=(
+        WAN_V6_IFACE WAN2_IPV6
         VLAN_ID_2 PPPOE_MAC_2 PPPOE_USERNAME_2 PPPOE_PASSWORD_2 PPPOE_WAN_MAC_2
         ROOT_PASSWORD_HASH
         VLAN_ID PPPOE_MAC PPPOE_USERNAME PPPOE_PASSWORD PPPOE_WAN_MAC
