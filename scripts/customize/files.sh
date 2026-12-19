@@ -45,6 +45,7 @@ copy_profile_files() {
         cp -a "$source_dir"/. files/etc/
         # The firmware banner comes from base-files, patched by patches.sh
         rm -f files/etc/banner
+        [ ! -d files/etc/init.d ] || find files/etc/init.d -maxdepth 1 -type f -exec chmod 755 {} +
         log_ok "$BUILD_PROFILE/files/etc -> files/etc"
         return 0
     done

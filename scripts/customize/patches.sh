@@ -275,67 +275,27 @@ patch_luci_common() {
         die "LuCI root HTTP redirect verification failed"
 }
 
-patch_cloud_docker_runtime() {
-    local dockerd_makefile="feeds/packages/utils/dockerd/Makefile"
-    local dockerd_init="feeds/packages/utils/dockerd/files/dockerd.init"
-    local containerd_makefile="feeds/packages/utils/containerd/Makefile"
-    local containerd_commands='MAKE_FLAGS += COMMANDS="containerd containerd-shim-runc-v2"'
-
-    section "Docker Runtime"
-
-    apply_source_patch "$PATCH_ROOT/docker/010-dockerd-remove-iptables-deps.patch" "dockerd iptables dependencies removed"
-    apply_source_patch "$PATCH_ROOT/docker/020-dockerd-host-mode.patch" "dockerd host mode, bridge option added"
-    apply_source_patch "$PATCH_ROOT/docker/030-dockerd-skip-nested-binaries.patch" "dockerd host binary copy skipped"
-
-    if grep -Eq '^[[:space:]]*\+(iptables|iptables-mod-extra|IPV6:ip6tables|IPV6:kmod-ipt-nat6|kmod-ipt-nat|kmod-ipt-physdev)([[:space:]]|\\|$)' "$dockerd_makefile"; then
-        die "dockerd dependency cleanup verification failed"
-    fi
-
-    if sed -n '/^boot() {/,/^}/p' "$dockerd_init" | grep -q 'uciadd'; then
-        die "dockerd host mode boot verification failed"
-    fi
-
-    assert_file_contains "$dockerd_init" 'config_get bridge globals bridge ""' "dockerd bridge option"
-    assert_file_contains "$dockerd_init" 'json_add_string "bridge" "${bridge}"' "dockerd bridge option"
-
-    sed -i \
-        -e '/^STOP=/d' \
-        -e '/^SERVICE_STOP_TIME=/d' \
-        -e '/^START=99$/a STOP=10' \
-        -e '/^START=99$/a SERVICE_STOP_TIME=30' \
-        "$dockerd_init"
-
-    assert_file_contains "$dockerd_init" 'STOP=10' "dockerd shutdown order"
-    assert_file_contains "$dockerd_init" 'SERVICE_STOP_TIME=30' "dockerd stop timeout"
-    log_ok "dockerd stops before disks unmount (STOP=10, 30s timeout)"
-
-    assert_file_contains "$dockerd_makefile" \
-        '$(PKG_BUILD_DIR)/hack/make/binary-daemon' "dockerd nested binaries skip"
-
-    sed -i \
-        -e 's/^\(  DEPENDS:=$(ARCH_DEPENDS)\) +btrfs-progs +runc$/\1 +runc/' \
-        -e 's|/bin/{ctr,containerd,containerd-stress,containerd-shim-runc-v2} |/bin/{containerd,containerd-shim-runc-v2} |' \
-        -e '/^MAKE_FLAGS += COMMANDS=/d' \
-        -e "/^Build\/Compile=\$(call Build\/Compile\/Default)\$/i $containerd_commands" \
-        "$containerd_makefile"
-
-    assert_file_contains "$containerd_makefile" '  DEPENDS:=$(ARCH_DEPENDS) +runc' "containerd btrfs dependency"
-    assert_file_contains "$containerd_makefile" '/bin/{containerd,containerd-shim-runc-v2} $(1)/usr/bin/' "containerd install list"
-    assert_file_contains "$containerd_makefile" "$containerd_commands" "containerd build commands"
-    log_ok "containerd reduced to daemon and runc shim, btrfs dependency dropped"
-}
-
 patch_cloud_luci() {
-    local ports_file="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/29_ports.js"
+    local status_root="feeds/luci/modules/luci-mod-status"
+    local ports_file="$status_root/htdocs/luci-static/resources/view/status/include/29_ports.js"
+    local docker_view="$status_root/htdocs/luci-static/resources/view/status/include/29a_docker.js"
+    local docker_rpc="$status_root/root/usr/share/rpcd/ucode/luci.docker"
+    local docker_acl="$status_root/root/usr/share/rpcd/acl.d/luci-mod-status-docker.json"
     local status_po="feeds/luci/modules/luci-base/po/zh_Hans/base.po"
 
     section "Cloud LuCI"
 
     apply_source_patch "$PATCH_ROOT/luci/030-port-status-table.patch" "Port status shown as a table"
-    apply_source_patch "$PATCH_ROOT/luci/040-port-status-zh-hans.patch" "Port status zh_Hans translations added"
+    apply_source_patch "$PATCH_ROOT/luci/040-cloud-status-zh-hans.patch" "Cloud status zh_Hans translations added"
+    apply_source_patch "$PATCH_ROOT/luci/100-docker-status.patch" "Docker container status card added"
     assert_file_contains "$ports_file" "No port information available" "LuCI port status table"
+    assert_file_contains "$docker_view" "callDockerStatus" "LuCI Docker status view"
+    assert_file_contains "$docker_rpc" "'luci.docker'" "LuCI Docker status RPC"
+    assert_file_contains "$docker_rpc" "{ sec: 2, usec: 0 }" "LuCI Docker socket timeout"
+    assert_file_contains "$docker_acl" '"luci-mod-status-index-docker"' "LuCI Docker status ACL"
     assert_file_contains "$status_po" 'msgid "Speed"' "LuCI port status zh_Hans"
-    assert_file_contains "$status_po" 'msgstr "速率"' "LuCI port status zh_Hans"
+    assert_file_contains "$status_po" 'msgid "Container status"' "LuCI container status zh_Hans"
+    jq -e . "$docker_acl" >/dev/null || die "LuCI Cloud JSON syntax verification failed"
 }
 
 patch_bbrv3() {
@@ -385,7 +345,6 @@ if [ "$BUILD_PROFILE" = "Router" ]; then
 fi
 
 if [ "$BUILD_PROFILE" = "Cloud" ]; then
-    patch_cloud_docker_runtime
     patch_cloud_luci
 fi
 

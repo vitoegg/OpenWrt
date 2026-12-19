@@ -1,0 +1,32 @@
+diff --git a/feeds/luci/modules/luci-base/po/zh_Hans/base.po b/feeds/luci/modules/luci-base/po/zh_Hans/base.po
+index 6b263be..b830cc6 100644
+--- a/feeds/luci/modules/luci-base/po/zh_Hans/base.po
++++ b/feeds/luci/modules/luci-base/po/zh_Hans/base.po
+@@ -14939,3 +14939,27 @@ msgstr "移远蜂窝网络"
+ 
+ msgid "Temperature"
+ msgstr "温度"
++
++msgid "Speed"
++msgstr "速率"
++
++msgid "Duplex"
++msgstr "双工"
++
++msgid "Container status"
++msgstr "容器状态"
++
++msgid "Running"
++msgstr "运行中"
++
++msgid "Starting"
++msgstr "启动中"
++
++msgid "Unhealthy"
++msgstr "不健康"
++
++msgid "Restarting"
++msgstr "重启中"
++
++msgid "Not Running"
++msgstr "已停止"

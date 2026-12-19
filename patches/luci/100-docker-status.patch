@@ -1,0 +1,228 @@
+diff --git a/feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/29a_docker.js b/feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/29a_docker.js
+new file mode 100644
+index 0000000..eab5db9
+--- /dev/null
++++ b/feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/29a_docker.js
+@@ -0,0 +1,65 @@
++'use strict';
++'require baseclass';
++'require rpc';
++
++const callDockerStatus = rpc.declare({
++	object: 'luci.docker',
++	method: 'status',
++	expect: { '': {} }
++});
++
++const STATUS_STYLE = {
++	running:    [ _('Running'),     null ],
++	starting:   [ _('Starting'),    '#d29922' ],
++	unhealthy:  [ _('Unhealthy'),   '#e5534b' ],
++	restarting: [ _('Restarting'),  '#d29922' ],
++	paused:     [ _('Paused'),      '#8b949e' ],
++	stopped:    [ _('Not Running'), '#e5534b' ]
++};
++
++function renderStatus(c) {
++	const [ label, color ] = STATUS_STYLE[c.state] || STATUS_STYLE.stopped;
++	const attrs = {};
++
++	if (c.status)
++		attrs.title = c.status;
++	if (color)
++		attrs.style = 'color:%s;font-weight:bold'.format(color);
++
++	return E('span', attrs, label);
++}
++
++return baseclass.extend({
++	title: _('Container status'),
++
++	load() {
++		return L.resolveDefault(callDockerStatus(), {});
++	},
++
++	render(data) {
++		const up = L.isObject(data) && data.running === true;
++		const containers = (up && Array.isArray(data.containers) ? data.containers : [])
++			.slice()
++			.sort((a, b) => L.naturalCompare(a.name, b.name));
++
++		const table = E('table', { 'class': 'table', 'style': 'table-layout: fixed;' }, [
++			E('tr', { 'class': 'tr table-titles' }, [
++				E('th', { 'class': 'th' }, _('Name')),
++				E('th', { 'class': 'th' }, _('Status')),
++				E('th', { 'class': 'th' }, 'CPU'),
++				E('th', { 'class': 'th' }, _('Memory'))
++			])
++		]);
++
++		cbi_update_table(table, containers.map(c => [
++			c.image ? E('span', { 'title': c.image }, c.name) : c.name,
++			renderStatus(c),
++			c.cpu != null ? '%.1f%%'.format(c.cpu) : '-',
++			c.memory != null ? '%1024.1mB'.format(c.memory) : '-'
++		]), up
++			? E('em', _('No information available'))
++			: E('span', { 'style': 'color:#e5534b;font-weight:bold' }, _('Not Running')));
++
++		return table;
++	}
++});
+diff --git a/feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-docker.json b/feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-docker.json
+new file mode 100644
+index 0000000..1ccaeac
+--- /dev/null
++++ b/feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-docker.json
+@@ -0,0 +1,10 @@
++{
++	"luci-mod-status-index-docker": {
++		"description": "Grant access to Docker status display",
++		"read": {
++			"ubus": {
++				"luci.docker": [ "status" ]
++			}
++		}
++	}
++}
+diff --git a/feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/ucode/luci.docker b/feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/ucode/luci.docker
+new file mode 100644
+index 0000000..3a38440
+--- /dev/null
++++ b/feeds/luci/modules/luci-mod-status/root/usr/share/rpcd/ucode/luci.docker
+@@ -0,0 +1,135 @@
++'use strict';
++
++import { readfile, stat } from 'fs';
++import { connect, SOL_SOCKET, SO_RCVTIMEO, SO_SNDTIMEO } from 'socket';
++
++const SOCK = '/var/run/docker.sock';
++const CGROUP = '/sys/fs/cgroup/docker';
++const HEX_ID = /^[a-f0-9]{12,64}$/;
++const TIMEOUT = { sec: 2, usec: 0 };
++
++let prev_cpu = {};
++
++function list_containers() {
++	if (stat(SOCK)?.type != 'socket')
++		return null;
++
++	const s = connect({ path: SOCK });
++	if (!s)
++		return null;
++
++	s.setopt(SOL_SOCKET, SO_RCVTIMEO, TIMEOUT);
++	s.setopt(SOL_SOCKET, SO_SNDTIMEO, TIMEOUT);
++
++	if (s.send('GET /containers/json?all=1 HTTP/1.0\r\nHost: localhost\r\n\r\n') == null) {
++		s.close();
++		return null;
++	}
++
++	const chunks = [];
++	for (;;) {
++		const chunk = s.recv(16384);
++		if (chunk == null) {
++			s.close();
++			return null;
++		}
++		if (!length(chunk))
++			break;
++		push(chunks, chunk);
++	}
++	s.close();
++
++	const raw = join('', chunks);
++	const sep = index(raw, '\r\n\r\n');
++	if (sep < 0)
++		return null;
++
++	if (!match(substr(raw, 0, sep), /^HTTP\/1\.[01] 200\b/))
++		return null;
++
++	try {
++		const data = json(substr(raw, sep + 4));
++		return type(data) == 'array' ? data : null;
++	} catch {
++		return null;
++	}
++}
++
++function cgroup_num(id, file, pattern) {
++	const m = match(readfile(`${CGROUP}/${id}/${file}`) ?? '', pattern);
++	return m ? +m[length(m) - 1] : null;
++}
++
++function sample_cpu(id, now_us, next) {
++	const usage = cgroup_num(id, 'cpu.stat', /(^|\n)usage_usec[ \t]+([0-9]+)/);
++	if (usage == null)
++		return null;
++
++	const prev = prev_cpu[id];
++	if (!prev || now_us <= prev.t || usage < prev.u) {
++		next[id] = { u: usage, t: now_us, pct: null };
++		return null;
++	}
++
++	const dt = now_us - prev.t;
++	if (dt < 500000) {
++		next[id] = prev;
++		return prev.pct;
++	}
++
++	const pct = (usage - prev.u) * 100.0 / dt;
++	next[id] = { u: usage, t: now_us, pct };
++	return pct;
++}
++
++function sample_memory(id) {
++	const cur = cgroup_num(id, 'memory.current', /^([0-9]+)/);
++	if (cur == null)
++		return null;
++
++	const inactive = cgroup_num(id, 'memory.stat', /(^|\n)inactive_file[ \t]+([0-9]+)/) ?? 0;
++	return max(cur - inactive, 0);
++}
++
++function resolve_state(c) {
++	if (c.State == 'running') {
++		const h = c.Health?.Status || match(c.Status ?? '', /\((health: )?(healthy|unhealthy|starting)\)$/)?.[2];
++		return (h == 'unhealthy' || h == 'starting') ? h : 'running';
++	}
++
++	return (c.State == 'restarting' || c.State == 'paused') ? c.State : 'stopped';
++}
++
++return {
++	'luci.docker': {
++		status: {
++			call: function() {
++				const raw = list_containers();
++				if (!raw) {
++					prev_cpu = {};
++					return { running: false, containers: [] };
++				}
++
++				const ts = clock(true);
++				const now_us = ts[0] * 1000000 + int(ts[1] / 1000);
++				const next = {};
++				const containers = map(raw, (c) => {
++					const id = type(c.Id) == 'string' ? c.Id : '';
++					const active = c.State == 'running' && match(id, HEX_ID);
++
++					return {
++						name: replace(c.Names?.[0] || substr(id, 0, 12) || '-', /^\//, ''),
++						image: c.Image || '',
++						state: resolve_state(c),
++						status: c.Status || '',
++						cpu: active ? sample_cpu(id, now_us, next) : null,
++						memory: active ? sample_memory(id) : null
++					};
++				});
++
++				prev_cpu = next;
++				return { running: true, containers };
++			}
++		}
++	}
++};
