@@ -1,0 +1,59 @@
+diff --git a/feeds/luci/modules/luci-base/root/etc/config/luci b/feeds/luci/modules/luci-base/root/etc/config/luci
+index 46947ae..b54786a 100644
+--- a/feeds/luci/modules/luci-base/root/etc/config/luci
++++ b/feeds/luci/modules/luci-base/root/etc/config/luci
+@@ -17,7 +17,7 @@ config internal languages
+ 	
+ config internal sauth
+ 	option sessionpath "/tmp/luci-sessions"
+-	option sessiontime 3600
++	option sessiontime 1209600
+ 	
+ config internal ccache
+ 	option enable 1
+diff --git a/feeds/luci/modules/luci-base/ucode/dispatcher.uc b/feeds/luci/modules/luci-base/ucode/dispatcher.uc
+index 99712b8..e41d9a2 100644
+--- a/feeds/luci/modules/luci-base/ucode/dispatcher.uc
++++ b/feeds/luci/modules/luci-base/ucode/dispatcher.uc
+@@ -926,6 +926,17 @@ dispatch = function(_http, path) {
+ 
+ 		if (length(resolved.ctx.auth)) {
+ 			let session = is_authenticated(resolved.ctx.auth);
++			let is_https = (http.getenv('HTTPS') == 'on');
++			let cookie_name = is_https ? 'sysauth_https' : 'sysauth_http';
++
++			function set_session_cookie(sid) {
++				// rpcd clamps session timers to INT_MAX ms (2147483 s)
++				let timeout = +(uci.get('luci', 'sauth', 'sessiontime') ?? 0),
++				    max_age = (timeout > 0) ? sprintf('; Max-Age=%d', min(timeout, 2147483)) : '',
++				    cookie_secure = is_https ? '; secure' : '';
++
++				http.header('Set-Cookie', `${cookie_name}=${sid}; path=${build_url()}${max_age}; SameSite=lax; HttpOnly${cookie_secure}`);
++			}
+ 
+ 			if (!session && resolved.ctx.auth.login) {
+ 				let user = http.getenv('HTTP_AUTH_USER');
+@@ -960,10 +971,7 @@ dispatch = function(_http, path) {
+ 					return runtime.render('sysauth', scope);
+ 				}
+ 
+-				let cookie_name = (http.getenv('HTTPS') == 'on') ? 'sysauth_https' : 'sysauth_http',
+-				    cookie_secure = (http.getenv('HTTPS') == 'on') ? '; secure' : '';
+-
+-				http.header('Set-Cookie', `${cookie_name}=${session.sid}; path=${build_url()}; SameSite=strict; HttpOnly${cookie_secure}`);
++				set_session_cookie(session.sid);
+ 				http.redirect(build_url(...resolved.ctx.request_path));
+ 
+ 				return;
+@@ -976,6 +984,11 @@ dispatch = function(_http, path) {
+ 				return;
+ 			}
+ 
++			if (http.getenv('REQUEST_METHOD') == 'GET' &&
++			    resolved.node?.action?.function != 'action_logout' &&
++			    http.getcookie(cookie_name) == session.sid)
++				set_session_cookie(session.sid);
++
+ 			resolved.ctx.authsession ??= session.sid;
+ 			resolved.ctx.authtoken ??= session.data?.token;
+ 			resolved.ctx.authuser ??= session.data?.username;

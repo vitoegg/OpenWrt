@@ -1,0 +1,156 @@
+diff --git a/feeds/luci/modules/luci-base/htdocs/luci-static/resources/ui.js b/feeds/luci/modules/luci-base/htdocs/luci-static/resources/ui.js
+index 2fe55d0..10d3a2c 100644
+--- a/feeds/luci/modules/luci-base/htdocs/luci-static/resources/ui.js
++++ b/feeds/luci/modules/luci-base/htdocs/luci-static/resources/ui.js
+@@ -5056,12 +5056,11 @@ const UI = baseclass.extend(/** @lends LuCI.ui.prototype */ {
+ 
+ 		return new Promise((resolveFn, rejectFn) => {
+ 			const img = new Image();
++			const finish = (fn, ev) => { window.clearTimeout(timer); img.onload = img.onerror = null; fn(ev); };
++			const timer = window.setTimeout(() => finish(rejectFn, null), 3000);
+ 
+-			img.onload = resolveFn;
+-			img.onerror = rejectFn;
+-
+-			window.setTimeout(rejectFn, 1000);
+-
++			img.onload = ev => finish(resolveFn, ev);
++			img.onerror = ev => finish(rejectFn, ev);
+ 			img.src = target;
+ 		});
+ 	},
+@@ -5078,26 +5077,44 @@ const UI = baseclass.extend(/** @lends LuCI.ui.prototype */ {
+ 	 * default.
+ 	 */
+ 	awaitReconnect(...hosts) {
+-		const ipaddrs = hosts.length ? hosts : [ window.location.host ];
++		const curHost = window.location.host;
++		const curProto = window.location.protocol == 'https:' ? 'https' : 'http';
++		const fallbackMs = 120000;
++		const deadline = Date.now() + fallbackMs;
++		const list = hosts.filter((h, i, a) => h && a.indexOf(h) === i);
++		const targets = (list.length ? list : [ curHost ])
++			.map(host => [ host === curHost ? curProto : 'http', host ]);
++
++		const fallbackTimer = window.setTimeout(() => {
++			const dlg = document.body.classList.contains('modal-overlay-active') && modalDiv?.firstElementChild;
++
++			if (!dlg || dlg.querySelector('.reconnect-fallback'))
++				return;
+ 
+-		window.setTimeout(L.bind(() => {
+-			poll.add(L.bind(() => {
+-				const tasks = [];
+-				let reachable = false;
++			dlg.appendChild(E('p', { 'class': 'reconnect-fallback' }, [
++				_('Device unreachable! Still waiting for device...'), E('br'),
++				...targets.flatMap(([ proto, host ], i) => {
++					const url = `${proto}://${host}/`;
++					return i ? [ ' / ', E('a', { href: url }, url) ] : [ E('a', { href: url }, url) ];
++				})
++			]));
++		}, fallbackMs);
+ 
+-				for (let i = 0; i < 2; i++)
+-					for (let j = 0; j < ipaddrs.length; j++)
+-						tasks.push(this.pingDevice(i ? 'https' : 'http', ipaddrs[j])
+-							.then(ev => { reachable = ev.target.src.replace(/^(https?:\/\/[^\/]+).*$/, '$1/') }, () => {}));
++		window.setTimeout(() => {
++			poll.add(async () => {
++				const active = (targets.length > 1 && targets[0][1] === curHost && Date.now() < deadline)
++					? [ targets[0] ] : targets;
+ 
+-				return Promise.all(tasks).then(() => {
+-					if (reachable) {
++				for (const [ proto, host ] of active) {
++					if (await this.pingDevice(proto, host).then(() => true, () => false)) {
++						window.clearTimeout(fallbackTimer);
+ 						poll.stop();
+-						window.location = reachable;
++						window.location = `${proto}://${host}/`;
++						return;
+ 					}
+-				});
+-			}, this));
+-		}, this), 5000);
++				}
++			}, 1);
++		}, 5000);
+ 	},
+ 
+ 	/**
+diff --git a/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js b/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js
+index 714f633..f19557c 100644
+--- a/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js
++++ b/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js
+@@ -4,10 +4,16 @@
+ 'require form';
+ 'require rpc';
+ 'require fs';
++'require uci';
+ 'require ui';
+ 
+ const isReadonlyView = !L.hasViewPermission();
+ 
++function getLanHost() {
++	const ip = [].concat(uci.get('network', 'lan', 'ipaddr'))[0];
++	return typeof(ip) == 'string' ? ip.trim().split('/')[0] || null : null;
++}
++
+ const callSystemValidateFirmwareImage = rpc.declare({
+ 	object: 'system',
+ 	method: 'validate_firmware_image',
+@@ -71,7 +77,8 @@ return view.extend({
+ 			fs.trimmed('/proc/sys/kernel/hostname'),
+ 			fs.trimmed('/proc/mtd'),
+ 			fs.trimmed('/proc/partitions'),
+-			fs.trimmed('/proc/mounts')
++			fs.trimmed('/proc/mounts'),
++			L.resolveDefault(uci.load('network'))
+ 		];
+ 
+ 		return Promise.all(tasks);
+@@ -101,7 +108,7 @@ return view.extend({
+ 		/* Currently the sysupgrade rpc call will not return, hence no promise handling */
+ 		fs.exec('/sbin/firstboot', [ '-r', '-y' ]);
+ 
+-		ui.awaitReconnect('192.168.1.1', 'immortalwrt.lan');
++		ui.awaitReconnect(window.location.host, getLanHost());
+ 	},
+ 
+ 	handleRestore(ev) {
+@@ -163,7 +170,7 @@ return view.extend({
+ 					E('p', { 'class': 'spinning' }, _('The system is rebooting now. If the restored configuration changed the current LAN IP address, you might need to reconnect manually.'))
+ 				]);
+ 
+-				ui.awaitReconnect(window.location.host, '192.168.1.1', 'immortalwrt.lan');
++				ui.awaitReconnect(window.location.host, getLanHost());
+ 			}, this))
+ 			.catch(function(e) { ui.addNotification(null, E('p', e.message)) })
+ 			.finally(function() { btn.firstChild.data = _('Upload archive...') });
+@@ -334,10 +341,7 @@ return view.extend({
+ 		/* Currently the sysupgrade rpc call will not return, hence no promise handling */
+ 		fs.exec('/sbin/sysupgrade', args);
+ 
+-		if (opts['keep'][0].checked)
+-			ui.awaitReconnect(window.location.host);
+-		else
+-			ui.awaitReconnect('192.168.1.1', 'immortalwrt.lan');
++		ui.awaitReconnect(window.location.host, getLanHost());
+ 	},
+ 
+ 	handleBackupList(ev) {
+diff --git a/feeds/luci/modules/luci-mod-system/root/usr/share/rpcd/acl.d/luci-mod-system.json b/feeds/luci/modules/luci-mod-system/root/usr/share/rpcd/acl.d/luci-mod-system.json
+index 10f5de3..4643cf3 100644
+--- a/feeds/luci/modules/luci-mod-system/root/usr/share/rpcd/acl.d/luci-mod-system.json
++++ b/feeds/luci/modules/luci-mod-system/root/usr/share/rpcd/acl.d/luci-mod-system.json
+@@ -158,7 +158,8 @@
+ 			},
+ 			"ubus": {
+ 				"file": [ "exec", "read", "stat" ]
+-			}
++			},
++			"uci": [ "network" ]
+ 		},
+ 		"write": {
+ 			"cgi-io": [ "upload" ],

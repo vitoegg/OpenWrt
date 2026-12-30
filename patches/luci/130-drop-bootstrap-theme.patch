@@ -1,0 +1,12 @@
+diff --git a/feeds/luci/collections/luci-light/Makefile b/feeds/luci/collections/luci-light/Makefile
+index d0d1997..c29575a 100644
+--- a/feeds/luci/collections/luci-light/Makefile
++++ b/feeds/luci/collections/luci-light/Makefile
+@@ -16,7 +16,6 @@ LUCI_DEPENDS:= \
+ 	+luci-app-firewall \
+ 	+luci-mod-admin-full \
+ 	+luci-proto-ppp \
+-	+luci-theme-bootstrap \
+ 	+rpcd-mod-rrdns \
+ 	+uhttpd \
+ 	+uhttpd-mod-ubus

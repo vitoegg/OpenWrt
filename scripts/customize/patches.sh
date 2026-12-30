@@ -88,23 +88,16 @@ kernel_patchver() {
 
 patch_hostname_ip() {
     local config_generate="package/base-files/files/bin/config_generate"
-    local flash_js="feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js"
 
     section "Hostname and IP"
 
     require_file "$config_generate" "config_generate"
-    require_file "$flash_js" "LuCI flash.js"
 
     sed -i "s/192\\.168\\.[0-9]*\\.[0-9]*/$DEFAULT_IP/g" "$config_generate"
-
-    sed -i "s/, *'immortalwrt\\.lan'//g" "$flash_js"
-    sed -i "s/192\\.168\\.[0-9]*\\.[0-9]*/$DEFAULT_IP/g" "$flash_js"
-    assert_file_not_contains "$flash_js" "immortalwrt.lan" "LuCI flash reconnect host"
     sed -i "s/hostname='.*'/hostname='$DEVICE_NAME'/g" "$config_generate"
 
     log_ok "Default IP: $DEFAULT_IP"
     log_ok "Hostname: $DEVICE_NAME"
-    log_ok "LuCI flash page reconnects to $DEFAULT_IP"
 }
 
 patch_build_version() {
@@ -176,18 +169,6 @@ patch_x86_images() {
     log_ok "Standalone rootfs image skipped, EFI image kept"
 }
 
-patch_router_ppp() {
-    local ppp_proto="package/network/services/ppp/files/ppp.sh"
-
-    section "PPP"
-
-    sed -i 's/\[ "\$(uci get syncdial\.config\.enabled)" -eq "1" \]/[ "$(uci -q get syncdial.config.enabled)" = "1" ]/' "$ppp_proto"
-
-    assert_file_contains "$ppp_proto" '[ "$(uci -q get syncdial.config.enabled)" = "1" ]' "PPPoE syncdial check"
-    assert_file_not_contains "$ppp_proto" '[ "$(uci get syncdial.config.enabled)" -eq "1" ]' "PPPoE syncdial check"
-    log_ok "PPPoE syncdial check quieted"
-}
-
 # OpenWrt 25.12 lacks KERNEL_DEBUG_INFO_NONE, so unsetting KERNEL_DEBUG_INFO alone drops REDUCED and enables full DWARF
 patch_x86_kernel_debug() {
     local patchver generic_cfg x86_cfg
@@ -248,10 +229,16 @@ patch_imagebuilder() {
 
 patch_luci_common() {
     local led_menu_file="feeds/luci/modules/luci-mod-system/root/usr/share/luci/menu.d/luci-mod-system.json"
+    local system_acl_file="feeds/luci/modules/luci-mod-system/root/usr/share/rpcd/acl.d/luci-mod-system.json"
+    local flash_file="feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js"
     local dhcp_file="feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js"
     local pppoe_file="feeds/luci/protocols/luci-proto-ppp/htdocs/luci-static/resources/protocol/pppoe.js"
     local luci_base_root="feeds/luci/modules/luci-base/root"
-    local translations_file="feeds/luci/modules/luci-base/ucode/controller/admin/index.uc"
+    local luci_ucode_root="feeds/luci/modules/luci-base/ucode"
+    local luci_light_makefile="feeds/luci/collections/luci-light/Makefile"
+    local ui_file="feeds/luci/modules/luci-base/htdocs/luci-static/resources/ui.js"
+    local translations_file="$luci_ucode_root/controller/admin/index.uc"
+    local dispatcher_file="$luci_ucode_root/dispatcher.uc"
     local rpcd_luci_file="$luci_base_root/usr/share/rpcd/ucode/luci"
 
     section "LuCI"
@@ -262,6 +249,10 @@ patch_luci_common() {
     apply_source_patch "$PATCH_ROOT/luci/060-translations-cache.patch" "Translation catalog cached by the browser"
     apply_source_patch "$PATCH_ROOT/luci/070-cpu-usage-nonblocking.patch" "CPU usage read from /proc/stat"
     apply_source_patch "$PATCH_ROOT/luci/080-root-http-redirect.patch" "Root URL answered with an HTTP redirect to LuCI"
+    apply_source_patch "$PATCH_ROOT/luci/090-persistent-session.patch" "LuCI session extended to 14 days with sliding persistent cookie"
+    apply_source_patch "$PATCH_ROOT/luci/110-reconnect-current-host.patch" "LuCI reconnect prefers current host with delayed LAN fallback"
+    apply_source_patch "$PATCH_ROOT/luci/120-uhttpd-ucode-perf.patch" "uhttpd-mod-ucode prewarm and template bytecode cache"
+    apply_source_patch "$PATCH_ROOT/luci/130-drop-bootstrap-theme.patch" "luci-light default Bootstrap dependency dropped"
     assert_file_not_contains "$led_menu_file" '"admin/system/leds"' "LuCI LED menu"
     assert_file_contains "$dhcp_file" "return result.length ? E(result) : null;" "LuCI DHCP lease display"
     assert_file_contains "$pppoe_file" "input.setAttribute('autocomplete', autocomplete);" "LuCI PPPoE autocomplete"
@@ -273,6 +264,25 @@ patch_luci_common() {
     assert_file_contains "$luci_base_root/usr/share/uhttpd/luci-root-redirect.json" '[ "redirect", "/cgi-bin/luci/" ]' "LuCI root HTTP redirect"
     [ -x "$luci_base_root/etc/uci-defaults/50_luci-uhttpd-root-redirect" ] ||
         die "LuCI root HTTP redirect verification failed"
+    [ -x "$luci_base_root/etc/uci-defaults/55_luci-uhttpd-perf" ] ||
+        die "LuCI uhttpd perf uci-defaults verification failed"
+    sh -n "$luci_base_root/etc/uci-defaults/50_luci-uhttpd-root-redirect"
+    sh -n "$luci_base_root/etc/uci-defaults/55_luci-uhttpd-perf"
+    assert_file_contains "$luci_base_root/etc/uci-defaults/55_luci-uhttpd-perf" "uci add_list uhttpd.main.ucode_prefix=" "LuCI uhttpd ucode_prefix list"
+    assert_file_contains "$luci_base_root/etc/config/luci" "option sessiontime 1209600" "LuCI default session timeout"
+    assert_file_contains "$dispatcher_file" "Max-Age=%d" "LuCI persistent session cookie"
+    assert_file_contains "$dispatcher_file" "SameSite=lax" "LuCI session cookie SameSite"
+    assert_file_contains "$dispatcher_file" "export function prewarm()" "LuCI uhttpd prewarm"
+    assert_file_contains "$luci_ucode_root/uhttpd.uc" "env.DOCUMENT_ROOT ??= uhttpd.docroot;" "LuCI uhttpd DOCUMENT_ROOT"
+    assert_file_contains "$luci_ucode_root/uhttpd.uc" "?.prewarm?.();" "LuCI uhttpd dynamic module prewarm"
+    assert_file_not_contains "$luci_ucode_root/uhttpd.uc" "argon" "LuCI uhttpd theme decoupling"
+    assert_file_not_contains "$luci_light_makefile" "luci-theme-bootstrap" "luci-light Bootstrap dependency removed"
+    assert_file_contains "$ui_file" "const fallbackMs = 120000;" "LuCI reconnect fallback window"
+    assert_file_contains "$flash_file" "ui.awaitReconnect(window.location.host, getLanHost());" "LuCI flash reconnect host"
+    assert_file_not_contains "$flash_file" "immortalwrt.lan" "LuCI flash reconnect host"
+    assert_file_contains "$system_acl_file" '"uci": [ "network" ]' "LuCI flash network UCI ACL"
+    jq -e . "$led_menu_file" "$system_acl_file" "$luci_base_root/usr/share/uhttpd/luci-root-redirect.json" >/dev/null ||
+        die "LuCI JSON syntax verification failed"
 }
 
 patch_cloud_luci() {

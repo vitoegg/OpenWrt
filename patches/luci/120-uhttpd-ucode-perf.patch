@@ -1,0 +1,163 @@
+diff --git a/feeds/luci/modules/luci-base/root/etc/uci-defaults/55_luci-uhttpd-perf b/feeds/luci/modules/luci-base/root/etc/uci-defaults/55_luci-uhttpd-perf
+new file mode 100755
+index 0000000..f5b3572
+--- /dev/null
++++ b/feeds/luci/modules/luci-base/root/etc/uci-defaults/55_luci-uhttpd-perf
+@@ -0,0 +1,12 @@
++#!/bin/sh
++
++uci -q get uhttpd.main >/dev/null || exit 0
++
++uci -q delete uhttpd.main.lua_prefix
++uci -q delete uhttpd.main.ucode_prefix
++uci add_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
++uci set uhttpd.main.max_requests='32'
++uci set uhttpd.main.max_requests_per_source='0'
++uci commit uhttpd
++
++exit 0
+diff --git a/feeds/luci/modules/luci-base/ucode/dispatcher.uc b/feeds/luci/modules/luci-base/ucode/dispatcher.uc
+index f20a8a2..e423011 100644
+--- a/feeds/luci/modules/luci-base/ucode/dispatcher.uc
++++ b/feeds/luci/modules/luci-base/ucode/dispatcher.uc
+@@ -13,12 +13,12 @@ import { revision as luciversion, branch as luciname } from 'luci.version';
+ import { default as LuCIRuntime } from 'luci.runtime';
+ import { urldecode, urlencode } from 'luci.http';
+ 
+-let ubus = connect();
++let ubus = null;
+ let uci = cursor();
+ 
+ let indexcache = "/tmp/luci-indexcache";
+ 
+-let http, runtime, tree, luabridge;
++let http, runtime, tree, tree_mtime, luabridge;
+ 
+ function error404(msg) {
+ 	http.status(404, 'Not Found');
+@@ -333,7 +333,7 @@ function check_acl_depends(require_groups, groups) {
+ function hash_filelist(files) {
+ 	let hashval = 0x1b756362;
+ 
+-	for (let file in files) {
++	for (let file in [ ...files, '/etc/config' ]) {
+ 		let st = stat(file);
+ 
+ 		if (st)
+@@ -445,7 +445,8 @@ function apply_tree_acls(node, acl) {
+ }
+ 
+ function menu_json(acl) {
+-	tree ??= build_pagetree();
++	let mt = `${stat('/usr/share/luci/menu.d')?.mtime ?? 0}:${stat('/etc/config')?.mtime ?? 0}`;
++	if (!tree || tree_mtime != mt) { tree = build_pagetree(); tree_mtime = mt; }
+ 
+ 	if (acl)
+ 		apply_tree_acls(tree, acl);
+@@ -881,6 +882,7 @@ function run_action(request_path, lang, tree, resolved, action) {
+ 
+ dispatch = function(_http, path) {
+ 	http = _http;
++	ubus ??= connect();
+ 
+ 	let version = determine_version();
+ 	let lang = determine_request_language();
+@@ -1044,4 +1046,11 @@ dispatch = function(_http, path) {
+ 	}
+ };
+ 
++export function prewarm() {
++	let lang = uci.get('luci', 'main', 'lang') || 'auto';
++	for (let l in (lang != 'auto') ? [ replace(lang, '_', '-') ] : [ 'zh-cn', 'en' ])
++		load_catalog(l, '/usr/lib/lua/luci/i18n');
++	menu_json();
++}
++
+ export default dispatch;
+diff --git a/feeds/luci/modules/luci-base/ucode/runtime.uc b/feeds/luci/modules/luci-base/ucode/runtime.uc
+index e5f1169..b9bcb0e 100644
+--- a/feeds/luci/modules/luci-base/ucode/runtime.uc
++++ b/feeds/luci/modules/luci-base/ucode/runtime.uc
+@@ -5,6 +5,11 @@ import { access, basename, stat } from 'fs';
+ import { cursor } from 'uci';
+ 
+ const template_directory = '/usr/share/ucode/luci/template';
++const template_cache = {};
++
++function compile_ucode(path) {
++	return (template_cache[path] ??= loadfile(path, { raw_mode: false }));
++}
+ 
+ function cut_message(msg) {
+ 	return trim(replace(msg, /\n--\n.*$/, ''));
+@@ -72,7 +77,7 @@ const Class = {
+ 	},
+ 
+ 	render_ucode: function(path, scope) {
+-		let tmplfunc = loadfile(path, { raw_mode: false });
++		let tmplfunc = compile_ucode(path);
+ 
+ 		if (this.env.http.closed)
+ 			render(call, tmplfunc, null, scope ?? {});
+@@ -90,9 +95,9 @@ const Class = {
+ 	trycompile: function(path) {
+ 		let ucode_path = `${template_directory}/${path}.ut`;
+ 
+-		if (access(ucode_path)) {
++		if (template_cache[ucode_path] || access(ucode_path)) {
+ 			try {
+-				loadfile(ucode_path, { raw_mode: false });
++				compile_ucode(ucode_path);
+ 			}
+ 			catch (ucode_err) {
+ 				return `Unable to compile '${path}' as ucode template: ${format_nested_exception(ucode_err)}`;
+@@ -123,7 +128,7 @@ const Class = {
+ 		push(this.scopes, scope);
+ 
+ 		try {
+-			if (access(ucode_path))
++			if (template_cache[ucode_path] || access(ucode_path))
+ 				this.render_ucode(ucode_path, scope);
+ 			else
+ 				this.render_lua(path, scope);
+@@ -149,6 +154,12 @@ const Class = {
+ 	}
+ };
+ 
++export function precompile(path) {
++	let ucode_path = `${template_directory}/${path}.ut`;
++	if (access(ucode_path))
++		compile_ucode(ucode_path);
++}
++
+ export default function(env) {
+ 	const self = proto({ env: env ??= {}, scopes: [ proto(env, global) ], global }, Class);
+ 	const uci = cursor();
+diff --git a/feeds/luci/modules/luci-base/ucode/uhttpd.uc b/feeds/luci/modules/luci-base/ucode/uhttpd.uc
+index df1ecc7..d576e5c 100644
+--- a/feeds/luci/modules/luci-base/ucode/uhttpd.uc
++++ b/feeds/luci/modules/luci-base/ucode/uhttpd.uc
+@@ -1,9 +1,22 @@
+ {%
+ 
+-import dispatch from 'luci.dispatcher';
++import { glob } from 'fs';
++import dispatch, { prewarm } from 'luci.dispatcher';
++import { precompile } from 'luci.runtime';
+ import request from 'luci.http';
+ 
++prewarm();
++const udir = '/usr/share/ucode/', tdir = `${udir}luci/template/`;
++for (let f in glob(`${tdir}*.ut`, `${tdir}*/*.ut`, `${tdir}*/*/*.ut`))
++	precompile(substr(f, length(tdir), length(f) - length(tdir) - 3));
++for (let f in glob(`${udir}luci/*.uc`, `${udir}luci/*/*.uc`)) {
++	const rel = substr(f, length(udir));
++	if (substr(rel, 0, 16) != 'luci/controller/' && !(rel in [ 'luci/dispatcher.uc', 'luci/http.uc', 'luci/runtime.uc', 'luci/sys.uc', 'luci/uhttpd.uc', 'luci/version.uc', 'luci/zoneinfo.uc' ]))
++		try { require(replace(substr(rel, 0, length(rel) - 3), '/', '.'))?.prewarm?.(); } catch (e) {}
++}
++
+ global.handle_request = function(env) {
++	env.DOCUMENT_ROOT ??= uhttpd.docroot;
+ 	let req = request(env, uhttpd.recv, uhttpd.send);
+ 
+ 	dispatch(req);
