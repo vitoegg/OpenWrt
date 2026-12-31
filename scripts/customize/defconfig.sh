@@ -82,7 +82,23 @@ configure_go_bootstrap() {
     log_warn "Host Go >= 1.24.6 unavailable (${go_ver:-none}), falling back to Go bootstrap build"
 }
 
+verify_disabled_packages() {
+    local sym
+
+    for sym in "$@"; do
+        if grep -qxF "${sym}=y" .config; then
+            die "Disabled package re-selected by Kconfig: ${sym#CONFIG_PACKAGE_}"
+        fi
+    done
+}
+
 section "Defconfig"
+
+mapfile -t disabled_packages < <(awk '
+    /^CONFIG_PACKAGE_[^=]+=[ym]$/ { sym = $0; sub(/=[ym]$/, "", sym); delete off[sym]; next }
+    /^# CONFIG_PACKAGE_[^ ]+ is not set$/ { off[$2] = 1 }
+    END { for (sym in off) print sym }
+' .config | LC_ALL=C sort)
 
 configure_go_bootstrap
 run_defconfig
@@ -114,5 +130,7 @@ endgroup
 if grep -qiE 'warning|recursive dependency' "$DEFCONFIG_LOG"; then
     die "make defconfig still reports warnings"
 fi
+
+verify_disabled_packages "${disabled_packages[@]}"
 
 log_ok "$(grep -cE '^CONFIG_PACKAGE_[^=]+=[ym]$' .config) packages selected"
